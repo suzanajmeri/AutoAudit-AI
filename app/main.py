@@ -748,42 +748,63 @@ def chat_query(payload: ChatQueryRequest):
                 "numericAmount": num_amt,
                 "status": r["status"],
                 "gstin": r["gstin"],
-                "po": r["po"]
+                "po": r["po"],
+                "notes": r["notes"]
             })
 
-        # 1. Single invoice query
-        match_inv = next((i for i in invoices if i["id"].lower() in q or i["id"].replace("INV-2026-", "") in q), None)
-        if match_inv:
-            return {
-                "response": (
-                    f"Invoice Record Found: {match_inv['id']}\n"
-                    f"- Vendor Entity: {match_inv['vendor']}\n"
-                    f"- Gross Amount: {match_inv['amount']}\n"
-                    f"- Compliance Status: {match_inv['status'].upper()}\n"
-                    f"- Purchase Order Ref: {match_inv['po']}\n"
-                    f"- Vendor GSTIN: {match_inv['gstin']}\n"
-                    f"- Audit State: Reconciled against active ledger."
-                )
-            }
-
-        # 2. Specific vendor query
-        for i in invoices:
-            if i["vendor"].lower() in q:
+        # 1. Single invoice lookup (matches INV-2026-1001, INV-1001, or numeric suffix 1001)
+        id_tokens = re.findall(r"(?:inv[-\s]*(?:20\d{2}[-\s]*)?)?(\d{4,})", q)
+        if id_tokens:
+            target_num = id_tokens[0]
+            match_inv = next(
+                (i for i in invoices if target_num in i["id"].lower() or target_num in i["po"].lower()),
+                None
+            )
+            if match_inv:
                 return {
                     "response": (
-                        f"Vendor Audit Match: {i['vendor']}\n"
-                        f"- Invoice ID: {i['id']}\n"
-                        f"- Amount: {i['amount']}\n"
-                        f"- Status: {i['status'].upper()}\n"
-                        f"- PO: {i['po']}\n"
-                        f"- GSTIN: {i['gstin']}"
+                        f"Invoice Record Found: {match_inv['id']}\n"
+                        f"• Vendor Entity: {match_inv['vendor']}\n"
+                        f"• Gross Amount: {match_inv['amount']}\n"
+                        f"• Compliance Status: {match_inv['status'].upper()}\n"
+                        f"• Purchase Order Ref: {match_inv['po']}\n"
+                        f"• Vendor GSTIN: {match_inv['gstin']}\n"
+                        f"• Notes: {match_inv['notes'] or 'Reconciled against active ledger.'}"
+                    )
+                }
+            elif "inv" in q:
+                available_ids = ", ".join([i["id"] for i in invoices[:5]]) or "None"
+                return {
+                    "response": (
+                        f"No active record matched '{payload.prompt.strip()}'.\n"
+                        f"Currently available invoice IDs in ledger: {available_ids}"
                     )
                 }
 
-        # 3. Why are invoices rejected
-        if "why" in q and ("reject" in q or "fail" in q):
+        # 2. Specific vendor query (supports partial word matching like "Tata" or "ABC Office")
+        stop_words = {"show", "audit", "records", "for", "status", "of", "the", "invoice", "invoices", "vendor", "pvt", "ltd", "limited", "inc", "what", "is", "give", "me", "check"}
+        query_words = [w for w in re.findall(r"[a-z0-9]+", q) if w not in stop_words and len(w) > 2]
+
+        if query_words:
+            vendor_matches = [
+                i for i in invoices
+                if any(word in i["vendor"].lower() for word in query_words)
+            ]
+            if vendor_matches:
+                lines = [
+                    f"• {m['id']} | {m['vendor']} | {m['amount']} [{m['status'].upper()}] (GSTIN: {m['gstin']})"
+                    for m in vendor_matches
+                ]
+                return {
+                    "response": f"Vendor Audit Matches ({len(vendor_matches)} record(s) found):\n" + "\n".join(lines)
+                }
+
+        # 3. Why are invoices rejected / compliance breaches
+        if "reject" in q or "fail" in q or "duplicate" in q or "breach" in q or "exception" in q:
             rejs = [i for i in invoices if i["status"] == "Rejected"]
-            items_str = "\n".join([f"- {r['id']} ({r['vendor']}) - {r['amount']}" for r in rejs])
+            if not rejs:
+                return {"response": "There are currently 0 rejected invoices in the active ledger."}
+            items_str = "\n".join([f"• {r['id']} ({r['vendor']}) - {r['amount']} [GSTIN: {r['gstin']}]" for r in rejs])
             return {
                 "response": (
                     f"Rejected Invoices ({len(rejs)} records flagged):\n{items_str}\n\n"
@@ -794,12 +815,22 @@ def chat_query(payload: ChatQueryRequest):
         # 4. Pending items
         if "pending" in q or "review" in q or "hold" in q:
             pends = [i for i in invoices if i["status"] == "Pending"]
-            items_str = "\n".join([f"- {p['id']} ({p['vendor']}): {p['amount']}" for p in pends])
+            if not pends:
+                return {"response": "There are currently 0 invoices pending review."}
+            items_str = "\n".join([f"• {p['id']} ({p['vendor']}): {p['amount']}" for p in pends])
             return {
                 "response": f"Pending Review Queue ({len(pends)} items):\n{items_str}"
             }
 
-        # 5. General Telemetry
+        # 5. Approved items
+        if "approved" in q or "cleared" in q:
+            apps = [i for i in invoices if i["status"] == "Approved"]
+            items_str = "\n".join([f"• {a['id']} ({a['vendor']}): {a['amount']}" for a in apps])
+            return {
+                "response": f"Approved & Cleared Invoices ({len(apps)} items):\n{items_str}"
+            }
+
+        # 6. General Telemetry Overview
         total = len(invoices)
         approved = len([i for i in invoices if i["status"] == "Approved"])
         pending = len([i for i in invoices if i["status"] == "Pending"])
@@ -809,11 +840,11 @@ def chat_query(payload: ChatQueryRequest):
         return {
             "response": (
                 f"AutoAudit AP Ledger Status:\n"
-                f"- Total Transactions: {total}\n"
-                f"- Approved: {approved} ({((approved/total)*100 if total else 0):.1f}%)\n"
-                f"- Pending Sign-Off: {pending}\n"
-                f"- Flagged Exceptions: {rejected}\n"
-                f"- Gross AP Volume: {format_inr(total_spend)}"
+                f"• Total Transactions: {total}\n"
+                f"• Approved: {approved} ({((approved/total)*100 if total else 0):.1f}%)\n"
+                f"• Pending Sign-Off: {pending}\n"
+                f"• Flagged Exceptions: {rejected}\n"
+                f"• Gross AP Volume: {format_inr(total_spend)}"
             )
         }
     finally:

@@ -22,3 +22,6 @@ __pycache__/
 # Environment Variables
 .env
 .env.local
+
+# Local database files
+*.db

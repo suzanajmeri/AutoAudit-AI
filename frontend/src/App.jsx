@@ -416,6 +416,8 @@ export default function App() {
           setShowCreateModal(true);
         } else if (e.key.toLowerCase() === "a") {
           e.preventDefault();
+          setShowCreateModal(false);
+          setShowShortcutsModal(false);
           setShowAiDrawer(prev => !prev);
         } else if (e.key === "1") {
           e.preventDefault();
@@ -754,29 +756,39 @@ export default function App() {
       const data = await queryAiAssistant(q);
       setChatMessages(prev => [...prev, { sender: "system", text: data.response }]);
     } catch {
-      const lower = q.toLowerCase();
+      const lower = q.toLowerCase().trim();
       let reply = "";
 
-      const matchInv = invoices.find(i => lower.includes(i.id.toLowerCase()) || lower.includes(i.id.replace("INV-2026-", "")));
+      const idMatch = lower.match(/(?:inv[-\s]*(?:20\d{2}[-\s]*)?)?(\d{4,})/);
+      const matchInv = idMatch
+        ? invoices.find(i => i.id.toLowerCase().includes(idMatch[1]) || i.po.toLowerCase().includes(idMatch[1]))
+        : null;
+
       if (matchInv) {
         reply = `Invoice Record: ${matchInv.id}\n• Vendor: ${matchInv.vendor}\n• Gross Amount: ${matchInv.amount}\n• Status: ${matchInv.status.toUpperCase()}\n• PO Reference: ${matchInv.po}\n• GSTIN: ${matchInv.gstin}`;
-      } else if (lower.includes("duplicate") || lower.includes("collision")) {
-        const dupes = invoices.filter(i => i.status === "Rejected");
-        reply = dupes.length > 0 
-          ? `Duplicate Scan Flagged (${dupes.length} records):\n` + dupes.map(d => `• ${d.id} (${d.vendor}) - ${d.amount} [REJECTED]`).join("\n")
-          : "Zero duplicate binary collisions found in active ledger.";
-      } else if (lower.includes("reject") || lower.includes("fail")) {
+      } else if (lower.includes("duplicate") || lower.includes("collision") || lower.includes("reject") || lower.includes("fail")) {
         const rejs = invoices.filter(i => i.status === "Rejected");
         reply = rejs.length > 0 
           ? `Rejected Invoices Queue (${rejs.length} items):\n` + rejs.map(r => `• ${r.id} (${r.vendor}) - ${r.amount}`).join("\n")
           : "There are currently 0 rejected invoices in the active ledger.";
-      } else if (lower.includes("pending")) {
+      } else if (lower.includes("pending") || lower.includes("review") || lower.includes("hold")) {
         const pends = invoices.filter(i => i.status === "Pending");
         reply = pends.length > 0 
           ? `Pending Review Queue (${pends.length} items):\n` + pends.map(p => `• ${p.id} (${p.vendor}) - ${p.amount}`).join("\n")
           : "Zero invoices pending review. All entries reconciled.";
       } else {
-        reply = `AutoAudit AP Overview:\n• Total Invoices: ${metrics.total}\n• Approved: ${metrics.approved}\n• Pending: ${metrics.pending}\n• Rejected: ${metrics.rejected}\n• Gross Volume: ${formatINR(metrics.totalSpend)}`;
+        const stopWords = new Set(["show", "audit", "records", "for", "status", "of", "the", "invoice", "invoices", "vendor", "pvt", "ltd", "what", "is", "give", "me", "check"]);
+        const words = (lower.match(/[a-z0-9]+/g) || []).filter(w => !stopWords.has(w) && w.length > 2);
+        const vendorMatches = words.length > 0
+          ? invoices.filter(i => words.some(w => i.vendor.toLowerCase().includes(w)))
+          : [];
+
+        if (vendorMatches.length > 0) {
+          reply = `Vendor Audit Matches (${vendorMatches.length} record(s)):\n` +
+            vendorMatches.map(m => `• ${m.id} | ${m.vendor} | ${m.amount} [${m.status.toUpperCase()}]`).join("\n");
+        } else {
+          reply = `AutoAudit AP Overview:\n• Total Invoices: ${metrics.total}\n• Approved: ${metrics.approved}\n• Pending: ${metrics.pending}\n• Rejected: ${metrics.rejected}\n• Gross Volume: ${formatINR(metrics.totalSpend)}`;
+        }
       }
 
       setChatMessages(prev => [...prev, { sender: "system", text: reply }]);
@@ -947,13 +959,16 @@ export default function App() {
             { id: "settings", icon: SlidersHorizontal, label: "Rule Config", count: null }
           ].map(item => {
             const Icon = item.icon;
-            const isActive = activeRoute === item.id;
+            const isActive = item.id === "assistant" ? showAiDrawer : activeRoute === item.id;
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => { 
                   if (item.id === "assistant") {
-                    setShowAiDrawer(true);
+                    setShowCreateModal(false);
+                    setShowShortcutsModal(false);
+                    setShowAiDrawer(prev => !prev);
                   } else {
                     setActiveRoute(item.id); 
                     setSelectedInvoice(null); 
@@ -980,6 +995,7 @@ export default function App() {
           {isAdmin && (
             <div className="pt-2">
               <button
+                type="button"
                 onClick={() => { setActiveRoute("admin_panel"); setSelectedInvoice(null); }}
                 className={`w-full flex items-center ${sidebarOpen ? "justify-between px-3.5" : "justify-center px-0"} py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                   activeRoute === "admin_panel" ? "bg-[#111827] text-white shadow-md" : "text-[#111827] bg-rose-50/50 hover:bg-rose-50 border border-rose-100"
@@ -1001,6 +1017,7 @@ export default function App() {
 
         <div className="px-3 py-2 border-t border-[#F1F3F5]">
           <button 
+            type="button"
             onClick={() => setShowShortcutsModal(true)}
             className={`w-full flex items-center ${sidebarOpen ? "justify-between px-3" : "justify-center"} py-2 text-xs font-semibold text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-xl transition cursor-pointer`}
           >
@@ -1025,6 +1042,7 @@ export default function App() {
             )}
           </div>
           <button 
+            type="button"
             onClick={handleLogout}
             title="Log Out & Commit Session Duration"
             className="w-8 h-8 rounded-xl flex items-center justify-center text-[#6B7280] hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
@@ -1084,7 +1102,12 @@ export default function App() {
             </label>
 
             <button 
-              onClick={() => setShowAiDrawer(true)}
+              type="button"
+              onClick={() => {
+                setShowCreateModal(false);
+                setShowShortcutsModal(false);
+                setShowAiDrawer(prev => !prev);
+              }}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#F9FAFB] border border-[#E5E7EB] rounded-full text-xs font-semibold text-[#111827] transition shadow-xs cursor-pointer active:scale-95 transform"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#E0533C]" />
@@ -1093,6 +1116,7 @@ export default function App() {
             </button>
 
             <button 
+              type="button"
               onClick={() => setShowCreateModal(true)}
               className="flex items-center gap-1.5 px-4 py-2 bg-[#E0533C] hover:bg-[#c94530] text-white rounded-full text-xs font-semibold transition shadow-md shadow-[#E0533C]/20 cursor-pointer active:scale-95 transform"
             >
@@ -2041,7 +2065,7 @@ export default function App() {
 
       {/* AP ASSISTANT DRAWER */}
       {showAiDrawer && (
-        <div className="fixed inset-y-0 right-0 w-96 bg-white border-l border-[#E5E7EB] shadow-2xl z-40 flex flex-col text-xs text-[#111827] animate-slide-in">
+        <div className="fixed inset-y-0 right-0 w-96 max-w-full bg-white border-l border-[#E5E7EB] shadow-2xl z-50 flex flex-col text-xs text-[#111827]">
           <div className="h-16 px-5 border-b border-[#F1F3F5] flex items-center justify-between bg-[#F9FAFB]">
             <div className="flex items-center gap-2.5">
               <Bot className="w-5 h-5 text-[#E0533C]" />
@@ -2050,7 +2074,7 @@ export default function App() {
                 <span className="text-[10px] text-[#16A34A] font-mono">Grounded Ledger Model</span>
               </div>
             </div>
-            <button onClick={() => setShowAiDrawer(false)} className="text-[#9CA3AF] hover:text-[#111827] cursor-pointer">
+            <button type="button" onClick={() => setShowAiDrawer(false)} className="text-[#9CA3AF] hover:text-[#111827] cursor-pointer">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -2083,7 +2107,7 @@ export default function App() {
               onKeyDown={(e) => e.key === "Enter" && handleChatSubmit()}
               className="flex-1 px-3.5 py-2 border border-[#E5E7EB] rounded-xl text-xs bg-white text-[#111827] focus:outline-none focus:border-[#E0533C]"
             />
-            <button onClick={() => handleChatSubmit()} className="p-2.5 bg-[#E0533C] hover:bg-[#c94530] text-white rounded-xl shadow-xs transition cursor-pointer active:scale-95 transform">
+            <button type="button" onClick={() => handleChatSubmit()} className="p-2.5 bg-[#E0533C] hover:bg-[#c94530] text-white rounded-xl shadow-xs transition cursor-pointer active:scale-95 transform">
               <Send className="w-3.5 h-3.5" />
             </button>
           </div>
